@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.2
+
+- Abhängigkeiten aktualisiert: anyhow 1.0.105, sha2 0.11, toml 1.2 (stürzt bei
+  kaputter config.toml nicht mehr ab, sondern meldet einen Fehler), getrandom 0.4.
+
+/ Updated dependencies: anyhow, sha2, toml (no crash on malformed config.toml),
+getrandom.
+
 ## 1.1.1
 
 - Anmeldung mit 403 behoben, wenn ein Webserver auf einem eigenen Port davor
