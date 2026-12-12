@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.3
+
+- Abhängigkeit aktualisiert: sha2 0.11.3 (Fehlerbehebungen, keine sichtbare
+  Änderung).
+
+/ Updated dependency: sha2 0.11.3 (bug fixes, no visible change).
+
 ## 1.1.2
 
 - Abhängigkeiten aktualisiert: anyhow 1.0.105, sha2 0.11, toml 1.2 (stürzt bei
