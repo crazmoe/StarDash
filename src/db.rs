@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use anyhow::Context;
 use serde::Serialize;
 use sqlx::any::{AnyPoolOptions, AnyRow};
-use sqlx::{AnyPool, Row};
+use sqlx::{AnyPool, AssertSqlSafe, Row};
 
 use crate::config::{Config, Kind};
 use crate::model::{Heartbeat, Report};
@@ -120,9 +120,9 @@ impl Db {
     }
 
     /// `?` → `$n` für PostgreSQL
-    fn sql(&self, q: &str) -> String {
+    fn sql(&self, q: &str) -> AssertSqlSafe<String> {
         if self.kind != Kind::Postgresql {
-            return q.to_string();
+            return AssertSqlSafe(q.to_string());
         }
         let mut out = String::with_capacity(q.len() + 8);
         let mut n = 0;
@@ -135,15 +135,15 @@ impl Db {
                 out.push(c);
             }
         }
-        out
+        AssertSqlSafe(out)
     }
 
     async fn migrate(&self) -> anyhow::Result<()> {
         let t = self.types();
         let int = t.int;
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "CREATE TABLE IF NOT EXISTS schema_version (version {int} NOT NULL)"
-        ))
+        )))
         .execute(&self.pool)
         .await?;
         let current: i64 = sqlx::query("SELECT version FROM schema_version")
@@ -181,7 +181,7 @@ impl Db {
         ];
         let mut tx = self.pool.begin().await?;
         for s in &statements {
-            sqlx::query(s)
+            sqlx::query(AssertSqlSafe(s.as_str()))
                 .execute(&mut *tx)
                 .await
                 .with_context(|| s.clone())?;
@@ -189,7 +189,7 @@ impl Db {
         sqlx::query("DELETE FROM schema_version")
             .execute(&mut *tx)
             .await?;
-        sqlx::query(&self.sql("INSERT INTO schema_version (version) VALUES (?)"))
+        sqlx::query(self.sql("INSERT INTO schema_version (version) VALUES (?)"))
             .bind(SCHEMA)
             .execute(&mut *tx)
             .await?;
@@ -201,20 +201,18 @@ impl Db {
     // -- Firmen -------------------------------------------------------------
 
     pub async fn add_company(&self, name: &str, token_hash: &str) -> anyhow::Result<()> {
-        sqlx::query(
-            &self.sql("INSERT INTO companies (name, token_hash, created) VALUES (?, ?, ?)"),
-        )
-        .bind(name)
-        .bind(token_hash)
-        .bind(now())
-        .execute(&self.pool)
-        .await?;
+        sqlx::query(self.sql("INSERT INTO companies (name, token_hash, created) VALUES (?, ?, ?)"))
+            .bind(name)
+            .bind(token_hash)
+            .bind(now())
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
     pub async fn company_by_token(&self, token_hash: &str) -> anyhow::Result<Option<i64>> {
         Ok(
-            sqlx::query(&self.sql("SELECT id FROM companies WHERE token_hash = ?"))
+            sqlx::query(self.sql("SELECT id FROM companies WHERE token_hash = ?"))
                 .bind(token_hash)
                 .fetch_optional(&self.pool)
                 .await?
@@ -232,7 +230,7 @@ impl Db {
     }
 
     pub async fn set_company_token(&self, name: &str, token_hash: &str) -> anyhow::Result<bool> {
-        let r = sqlx::query(&self.sql("UPDATE companies SET token_hash = ? WHERE name = ?"))
+        let r = sqlx::query(self.sql("UPDATE companies SET token_hash = ? WHERE name = ?"))
             .bind(token_hash)
             .bind(name)
             .execute(&self.pool)
@@ -248,7 +246,7 @@ impl Db {
         };
         let now = now();
         let exists =
-            sqlx::query(&self.sql("SELECT 1 FROM clients WHERE company_id = ? AND install_id = ?"))
+            sqlx::query(self.sql("SELECT 1 FROM clients WHERE company_id = ? AND install_id = ?"))
                 .bind(company)
                 .bind(&c.install_id)
                 .fetch_optional(&self.pool)
@@ -260,7 +258,7 @@ impl Db {
             "INSERT INTO clients (hostname, app, version, os, package, pbx, pbx_version, last_seen, last_event, heartbeat, pbx_connected, chat_connected, softphone_registered, softphone_enabled, audio_ok, uptime_secs, last_error, company_id, install_id, first_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         };
         let sql = self.sql(q);
-        let mut query = sqlx::query(&sql)
+        let mut query = sqlx::query(sql)
             .bind(cut(&c.hostname, 255))
             .bind(cut(&c.app, 64))
             .bind(cut(&c.version, 64))
@@ -304,7 +302,7 @@ impl Db {
             return Ok(());
         }
         let (app, version, kind) = (cut(app, 64), cut(version, 64), cut(kind, 32));
-        let r = sqlx::query(&self.sql(
+        let r = sqlx::query(self.sql(
             "UPDATE errors SET count = count + ? WHERE company_id = ? AND day = ? AND app = ? AND version = ? AND kind = ?",
         ))
         .bind(count)
@@ -316,7 +314,7 @@ impl Db {
         .execute(&self.pool)
         .await?;
         if r.rows_affected() == 0 {
-            sqlx::query(&self.sql(
+            sqlx::query(self.sql(
                 "INSERT INTO errors (company_id, day, app, version, kind, count) VALUES (?, ?, ?, ?, ?, ?)",
             ))
             .bind(company)
@@ -342,7 +340,7 @@ impl Db {
         log_size: usize,
         log_gz: Option<Vec<u8>>,
     ) -> anyhow::Result<bool> {
-        let exists = sqlx::query(&self.sql("SELECT 1 FROM reports WHERE id = ?"))
+        let exists = sqlx::query(self.sql("SELECT 1 FROM reports WHERE id = ?"))
             .bind(&r.id)
             .fetch_optional(&self.pool)
             .await?
@@ -351,7 +349,7 @@ impl Db {
             return Ok(false);
         }
         let c = &r.client;
-        sqlx::query(&self.sql(
+        sqlx::query(self.sql(
             "INSERT INTO reports (id, company_id, install_id, reason, time, received, hostname, app, version, os, package, pbx, pbx_version, comment, summary, log_size, log_gz, done, note, issue_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', '')",
         ))
         .bind(&r.id)
@@ -375,7 +373,7 @@ impl Db {
         .await?;
         // Auch ohne Statusmeldung erscheint der Arbeitsplatz in der Liste
         let known =
-            sqlx::query(&self.sql("SELECT 1 FROM clients WHERE company_id = ? AND install_id = ?"))
+            sqlx::query(self.sql("SELECT 1 FROM clients WHERE company_id = ? AND install_id = ?"))
                 .bind(company)
                 .bind(&c.install_id)
                 .fetch_optional(&self.pool)
@@ -389,7 +387,7 @@ impl Db {
             };
             self.heartbeat(company, &hb).await?;
             sqlx::query(
-                &self.sql(
+                self.sql(
                     "UPDATE clients SET heartbeat = 0 WHERE company_id = ? AND install_id = ?",
                 ),
             )
@@ -403,7 +401,7 @@ impl Db {
 
     pub async fn report_log(&self, id: &str) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(
-            sqlx::query(&self.sql("SELECT log_gz FROM reports WHERE id = ?"))
+            sqlx::query(self.sql("SELECT log_gz FROM reports WHERE id = ?"))
                 .bind(id)
                 .fetch_optional(&self.pool)
                 .await?
@@ -432,7 +430,7 @@ impl Db {
         q.push_str(" ORDER BY received DESC LIMIT ");
         q.push_str(&filter.limit.clamp(1, 1000).to_string());
         let sql = self.sql(&q);
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query(sql);
         if let Some(c) = filter.company {
             query = query.bind(c);
         }
@@ -452,7 +450,7 @@ impl Db {
 
     pub async fn report(&self, id: &str) -> anyhow::Result<Option<ReportRow>> {
         Ok(
-            sqlx::query(&self.sql(&format!("{} WHERE id = ?", self.report_select())))
+            sqlx::query(self.sql(&format!("{} WHERE id = ?", self.report_select())))
                 .bind(id)
                 .fetch_optional(&self.pool)
                 .await?
@@ -462,7 +460,7 @@ impl Db {
     }
 
     pub async fn set_report_state(&self, id: &str, done: bool, note: &str) -> anyhow::Result<()> {
-        sqlx::query(&self.sql("UPDATE reports SET done = ?, note = ? WHERE id = ?"))
+        sqlx::query(self.sql("UPDATE reports SET done = ?, note = ? WHERE id = ?"))
             .bind(i64::from(done))
             .bind(cut(note, 20_000))
             .bind(id)
@@ -472,7 +470,7 @@ impl Db {
     }
 
     pub async fn set_issue_url(&self, id: &str, url: &str) -> anyhow::Result<()> {
-        sqlx::query(&self.sql("UPDATE reports SET issue_url = ? WHERE id = ?"))
+        sqlx::query(self.sql("UPDATE reports SET issue_url = ? WHERE id = ?"))
             .bind(cut(url, 1000))
             .bind(id)
             .execute(&self.pool)
@@ -485,27 +483,27 @@ impl Db {
     pub async fn cleanup(&self, retention_days: u32) -> anyhow::Result<Vec<(i64, String)>> {
         let cutoff = now() - i64::from(retention_days) * 86_400;
         let old: Vec<(i64, String)> =
-            sqlx::query(&self.sql("SELECT company_id, id FROM reports WHERE received < ?"))
+            sqlx::query(self.sql("SELECT company_id, id FROM reports WHERE received < ?"))
                 .bind(cutoff)
                 .fetch_all(&self.pool)
                 .await?
                 .into_iter()
                 .map(|r| (r.get::<i64, _>(0), r.get::<String, _>(1)))
                 .collect();
-        sqlx::query(&self.sql("DELETE FROM reports WHERE received < ?"))
+        sqlx::query(self.sql("DELETE FROM reports WHERE received < ?"))
             .bind(cutoff)
             .execute(&self.pool)
             .await?;
-        sqlx::query(&self.sql("DELETE FROM errors WHERE day < ?"))
+        sqlx::query(self.sql("DELETE FROM errors WHERE day < ?"))
             .bind(cutoff / 86_400)
             .execute(&self.pool)
             .await?;
         // Arbeitsplätze ohne Meldung seit der Aufbewahrungszeit
-        sqlx::query(&self.sql("DELETE FROM clients WHERE last_seen < ?"))
+        sqlx::query(self.sql("DELETE FROM clients WHERE last_seen < ?"))
             .bind(cutoff)
             .execute(&self.pool)
             .await?;
-        sqlx::query(&self.sql("DELETE FROM sessions WHERE expires < ?"))
+        sqlx::query(self.sql("DELETE FROM sessions WHERE expires < ?"))
             .bind(now())
             .execute(&self.pool)
             .await?;
@@ -521,7 +519,7 @@ impl Db {
         }
         q.push_str(" ORDER BY c.hostname, c.app");
         let sql = self.sql(&q);
-        let mut query = sqlx::query(&sql).bind(now() - 86_400);
+        let mut query = sqlx::query(sql).bind(now() - 86_400);
         if let Some(c) = company {
             query = query.bind(c);
         }
@@ -541,7 +539,7 @@ impl Db {
         let sql = self.sql(&format!(
             "{CLIENT_SELECT} WHERE c.company_id = ? AND c.install_id = ?"
         ));
-        Ok(sqlx::query(&sql)
+        Ok(sqlx::query(sql)
             .bind(now() - 86_400)
             .bind(company)
             .bind(install_id)
@@ -566,7 +564,7 @@ impl Db {
         }
         q.push_str(" GROUP BY day, app, version, kind ORDER BY day");
         let sql = self.sql(&q);
-        let mut query = sqlx::query(&sql).bind(now() / 86_400 - days + 1);
+        let mut query = sqlx::query(sql).bind(now() / 86_400 - days + 1);
         if let Some(c) = company {
             query = query.bind(c);
         }
@@ -607,7 +605,7 @@ impl Db {
         role: &str,
         company: i64,
     ) -> anyhow::Result<()> {
-        let exists = sqlx::query(&self.sql("SELECT 1 FROM users WHERE name = ?"))
+        let exists = sqlx::query(self.sql("SELECT 1 FROM users WHERE name = ?"))
             .bind(name)
             .fetch_optional(&self.pool)
             .await?
@@ -618,7 +616,7 @@ impl Db {
             "INSERT INTO users (pw_hash, role, company_id, name, created) VALUES (?, ?, ?, ?, ?)"
         };
         let sql = self.sql(q);
-        let mut query = sqlx::query(&sql)
+        let mut query = sqlx::query(sql)
             .bind(pw_hash)
             .bind(role)
             .bind(company)
@@ -637,8 +635,7 @@ impl Db {
     /// Meldet einen Benutzer überall ab
     pub async fn end_sessions(&self, name: &str) -> anyhow::Result<()> {
         sqlx::query(
-            &self
-                .sql("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE name = ?)"),
+            self.sql("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE name = ?)"),
         )
         .bind(name)
         .execute(&self.pool)
@@ -649,7 +646,7 @@ impl Db {
     /// `false`, wenn es den Benutzer nicht gibt
     pub async fn remove_user(&self, name: &str) -> anyhow::Result<bool> {
         self.end_sessions(name).await?;
-        let res = sqlx::query(&self.sql("DELETE FROM users WHERE name = ?"))
+        let res = sqlx::query(self.sql("DELETE FROM users WHERE name = ?"))
             .bind(name)
             .execute(&self.pool)
             .await?;
@@ -658,11 +655,11 @@ impl Db {
 
     /// (Name, Rolle, Firma oder leer für alle)
     pub async fn users(&self) -> anyhow::Result<Vec<(String, String, String)>> {
-        let sql = format!(
+        let sql = AssertSqlSafe(format!(
             "SELECT u.name, u.role, {} FROM users u LEFT JOIN companies c ON c.id = u.company_id ORDER BY u.name",
             self.text_col("COALESCE(c.name, '')")
-        );
-        Ok(sqlx::query(&sql)
+        ));
+        Ok(sqlx::query(sql)
             .fetch_all(&self.pool)
             .await?
             .into_iter()
@@ -682,7 +679,7 @@ impl Db {
     /// (id, pw_hash)
     pub async fn user_login(&self, name: &str) -> anyhow::Result<Option<(i64, String)>> {
         Ok(
-            sqlx::query(&self.sql("SELECT id, pw_hash FROM users WHERE name = ?"))
+            sqlx::query(self.sql("SELECT id, pw_hash FROM users WHERE name = ?"))
                 .bind(name)
                 .fetch_optional(&self.pool)
                 .await?
@@ -697,7 +694,7 @@ impl Db {
         expires: i64,
     ) -> anyhow::Result<()> {
         sqlx::query(
-            &self.sql("INSERT INTO sessions (token_hash, user_id, expires) VALUES (?, ?, ?)"),
+            self.sql("INSERT INTO sessions (token_hash, user_id, expires) VALUES (?, ?, ?)"),
         )
         .bind(token_hash)
         .bind(user)
@@ -708,7 +705,7 @@ impl Db {
     }
 
     pub async fn remove_session(&self, token_hash: &str) -> anyhow::Result<()> {
-        sqlx::query(&self.sql("DELETE FROM sessions WHERE token_hash = ?"))
+        sqlx::query(self.sql("DELETE FROM sessions WHERE token_hash = ?"))
             .bind(token_hash)
             .execute(&self.pool)
             .await?;
@@ -716,7 +713,7 @@ impl Db {
     }
 
     pub async fn session_user(&self, token_hash: &str) -> anyhow::Result<Option<User>> {
-        Ok(sqlx::query(&self.sql(
+        Ok(sqlx::query(self.sql(
             "SELECT u.id, u.name, u.role, u.company_id FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires > ?",
         ))
         .bind(token_hash)
@@ -738,7 +735,7 @@ impl Db {
             "SELECT {} FROM settings WHERE name = ?",
             self.text_col("value")
         ));
-        Ok(sqlx::query(&sql)
+        Ok(sqlx::query(sql)
             .bind(name)
             .fetch_optional(&self.pool)
             .await?
@@ -746,13 +743,13 @@ impl Db {
     }
 
     pub async fn set_setting(&self, name: &str, value: &str) -> anyhow::Result<()> {
-        let r = sqlx::query(&self.sql("UPDATE settings SET value = ? WHERE name = ?"))
+        let r = sqlx::query(self.sql("UPDATE settings SET value = ? WHERE name = ?"))
             .bind(value)
             .bind(name)
             .execute(&self.pool)
             .await?;
         if r.rows_affected() == 0 && self.setting(name).await?.is_none() {
-            sqlx::query(&self.sql("INSERT INTO settings (name, value) VALUES (?, ?)"))
+            sqlx::query(self.sql("INSERT INTO settings (name, value) VALUES (?, ?)"))
                 .bind(name)
                 .bind(value)
                 .execute(&self.pool)
