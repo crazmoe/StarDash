@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.4
+
+- Sicherheit: Datenbank-Bibliothek sqlx auf 0.9 gehoben. Damit entfällt das
+  Paket rsa (RUSTSEC-2023-0071, Marvin-Angriff, für den MariaDB-Zugang) ganz,
+  und das eingebaute SQLite ist auf einem Stand ohne CVE-2026-119375
+  (RUSTSEC-2026-0459). Keine sichtbare Änderung, Datenbank bleibt gleich.
+
+/ Security: database library sqlx updated to 0.9. This removes the rsa crate
+(RUSTSEC-2023-0071) and brings the bundled SQLite past CVE-2026-119375
+(RUSTSEC-2026-0459). No visible change, database stays the same.
+
 ## 1.1.3
 
 - Abhängigkeit aktualisiert: sha2 0.11.3 (Fehlerbehebungen, keine sichtbare
